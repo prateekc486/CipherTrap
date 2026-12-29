@@ -84,7 +84,6 @@ All optional, set as environment variables:
 core/              detection, encryption, snapshots, recovery, scheduling
 dashboard/         Flask dashboard
 tests/             unit tests and attack simulator
-docs/              viva guide
 backup_my_files.py       create a snapshot
 recovery_my_files.py     restore a snapshot
 ```
