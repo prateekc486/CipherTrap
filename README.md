@@ -75,7 +75,7 @@ All optional, set as environment variables:
 | `CIPHERTRAP_VAULT_PASSWORD` | prompt | Password for encrypting and decrypting snapshots |
 | `CIPHERTRAP_VAULT_DIR` | `vault/` | Where encrypted snapshots are stored |
 | `CIPHERTRAP_LOG_DIR` | `logs/` | Where the audit log is written |
-| `CIPHERTRAP_BACKUP_INTERVAL` | `600` | Seconds between automatic backups |
+| `CIPHERTRAP_BACKUP_INTERVAL` | `300` | Seconds between automatic backups |
 | `CIPHERTRAP_MAX_SNAPSHOTS` | `10` | Snapshots kept before the oldest are deleted |
 
 ## Layout
@@ -167,3 +167,63 @@ the recovery code separate from the envelope. A stolen envelope plus its code
 reveals the vault password. Every CLI restore requires fresh hidden password
 entry. Native keyring availability must be tested on the target OS; headless
 Linux may require an unlocked Secret Service session.
+
+## Security hardening included in this upgrade
+
+- New snapshots authenticate `manifest.json` with an HMAC-SHA-256 key derived from the vault password using Argon2id. The HMAC sidecar is `manifest.hmac.json`; changing the manifest or using the wrong password causes restore to be refused. Older snapshots that contain only `manifest.sha256` remain readable for compatibility, but that legacy checksum detects accidental corruption only and is not authentication against a malicious editor.
+- Restore validates snapshot identifiers and manifest paths, rejects POSIX/Windows traversal, checks encrypted-file containment, and refuses destination symlink escapes.
+- Honeyfile deployment uses exclusive file creation and never overwrites an existing user file.
+- Snapshot creation skips symlinks and avoids including a vault located inside the protected source tree. File hashes are calculated from the exact bytes that are encrypted.
+- Ransomware scoring uses recent activity windows. The CLI and dashboard clear raw counters after each scoring pass and expire timestamped extension observations.
+
+These controls improve safety but do not make the application a substitute for offline, versioned backups or endpoint protection. Test recovery on a separate copy of important data before relying on it.
+
+
+## Optional offline / external backup vault
+
+CipherTrap can keep a second copy of each completed encrypted snapshot on a
+removable drive or a mounted network/offline disk. Set
+`CIPHERTRAP_EXTERNAL_VAULT_DIR` to the destination **before** starting a backup
+or the dashboard.
+
+PowerShell:
+```powershell
+$env:CIPHERTRAP_EXTERNAL_VAULT_DIR = "E:\CipherTrap_Offline_Vault"
+python backup_my_files.py --once
+```
+
+Linux/macOS:
+```bash
+export CIPHERTRAP_EXTERNAL_VAULT_DIR="/media/$USER/CipherTrap_Offline_Vault"
+python backup_my_files.py --once
+```
+
+The external copy is staged, file-hash verified, and renamed into place only
+after verification. Local retention cleanup does not prune the external vault,
+so it acts as a second, append-only copy. Disconnect the removable drive after
+backup completes and keep it physically separate. The external vault is still
+encrypted with the same vault password; keep the recovery code separately.
+If the drive is unavailable or replication fails, the backup command reports
+an error; check that the destination is mounted and writable.
+
+## Audit log PDF export
+
+Open the dashboard's **Audit Trail** page and select **Download PDF summary**.
+The PDF contains all currently recorded audit entries, event details, entry
+hashes, previous hashes, and the hash-chain verification result. Install
+dependencies with `python -m pip install -r requirements.txt` to enable export.
+
+## Cross-platform CI checks
+
+GitHub Actions runs the automated test suite on Ubuntu, Windows, and macOS
+for pushes and pull requests. These are CI-hosted operating-system checks;
+they do not replace testing with each target machine's actual hardware and
+desktop keyring session.
+
+## Detection and backup safety
+
+- Activity is scored over a rolling 60-second window. Ten or more changed files, or ten or more extension changes, raise the score.
+- Two or more changed decoys together with encrypted-looking content score at least 80, even if only a few files changed.
+- A high-risk result stays on the dashboard for 10 minutes.
+- Backups run every 5 minutes. Up to 10 snapshots are kept: the 4 newest, one for each of the 3 previous hours and 3 previous days.
+- If an attack is detected, backups continue but auto-delete switches off until you run `python backup_my_files.py --once --resume-cleanup`. This is refused while files still look encrypted (add `--force` if the changes are yours). Disk use grows meanwhile.

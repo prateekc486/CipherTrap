@@ -126,30 +126,24 @@ def detect_malware_signature(
         if ext:
             file_extensions[ext] += 1
     
-    # Match against known signatures
+    # Match against known signatures. A family's own extension or ransom note
+    # is enough; generic ones shared by many programs are not.
+    generic_extensions = {".encrypted"}
+    generic_patterns = {r"NOTE\.txt$"}
     for sig in KNOWN_SIGNATURES:
-        matches = 0
-        total_checks = len(sig.extensions) + len(sig.patterns)
-        
-        # Check extension matches
-        for ext in sig.extensions:
-            if file_extensions.get(ext.lower(), 0) > 0:
-                matches += 1
-        
-        # Check pattern matches in filenames
-        for pattern in sig.patterns:
-            for f in all_files:
-                if re.search(pattern, f.name):
-                    matches += 1
-                    break
-        
-        # Calculate confidence
-        if matches > 0:
-            confidence = sig.confidence * (matches / total_checks)
-            if confidence >= 0.6:  # Only report if >60% confidence
-                detected_malware.append(sig.name)
-                confidence_scores[sig.name] = confidence
-    
+        extension_hit = any(
+            file_extensions.get(ext.lower(), 0) > 0
+            for ext in sig.extensions if ext not in generic_extensions
+        )
+        pattern_hit = any(
+            re.search(pattern, f.name, re.IGNORECASE)
+            for pattern in sig.patterns if pattern not in generic_patterns
+            for f in all_files
+        )
+        if extension_hit or pattern_hit:
+            detected_malware.append(sig.name)
+            confidence_scores[sig.name] = sig.confidence
+
     # Analyze attack behavior patterns
     if deleted_files and len(deleted_files) > 5:
         attack_patterns.append(f"Mass file deletion detected ({len(deleted_files)} files)")

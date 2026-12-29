@@ -18,6 +18,7 @@ destructive action (like auto-restoring files).
 from __future__ import annotations
 
 import math
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,7 +36,10 @@ WEIGHT_HONEYFILE_TOUCHED = 25
 # --- Thresholds ---
 RAPID_MOD_EVENT_THRESHOLD = 15      # raw events on ONE file within the window
 MANY_FILES_THRESHOLD = 10           # distinct files with extension changes
-HIGH_ENTROPY_THRESHOLD = 7.5        # bits/byte; random/encrypted data approaches 8.0
+HIGH_ENTROPY_THRESHOLD = 7.5
+CONFIRMED_HONEYFILES = 2            # this many decoys plus encrypted content
+CONFIRMED_ATTACK_SCORE = 80         # means an attack, however few files there are
+DEFAULT_ACTIVITY_WINDOW_SECONDS = 60        # bits/byte; random/encrypted data approaches 8.0
 
 RISK_LEVELS = [
     (0, 29, "Normal"),
@@ -85,6 +89,8 @@ def score_activity(
     honeyfiles: list[Honeyfile],
     changed_extensions: set[str] | None = None,
     sampled_file_bytes: list[bytes] | None = None,
+    activity_window_seconds: float = DEFAULT_ACTIVITY_WINDOW_SECONDS,
+    now: float | None = None,
 ) -> RiskAssessment:
     """
     Compute a 0-100 risk score from the current window of activity.
@@ -106,23 +112,43 @@ def score_activity(
         RiskAssessment with a 0-100 score, a human-readable level, and a
         list of reasons contributing to the score.
     """
+    if activity_window_seconds <= 0:
+        raise ValueError("activity_window_seconds must be positive")
+    current_time = time.time() if now is None else now
+    recent_stats = [s for s in raw_stats if not s.is_directory and current_time - s.last_seen <= activity_window_seconds]
     score = 0
     reasons: list[str] = []
 
-    # --- 1. Rapid modifications to a single file ---
-    max_events_on_one_file = max((s.event_count for s in raw_stats), default=0)
+    # --- 1. Rapid modifications to a single file in the rolling window ---
+    max_events_on_one_file = max((s.event_count for s in recent_stats), default=0)
+    changed_files = sum(1 for s in recent_stats if s.changed)
     if max_events_on_one_file >= RAPID_MOD_EVENT_THRESHOLD:
         score += WEIGHT_RAPID_MODIFICATIONS
         reasons.append(
             f"One file received {max_events_on_one_file} raw modification events "
             f"(threshold: {RAPID_MOD_EVENT_THRESHOLD})"
         )
+    elif changed_files >= MANY_FILES_THRESHOLD:
+        score += WEIGHT_RAPID_MODIFICATIONS
+        reasons.append(
+            f"{changed_files} files were modified, renamed or deleted in this window "
+            f"(threshold: {MANY_FILES_THRESHOLD})"
+        )
 
     # --- 2. Many distinct file extensions changing ---
-    if changed_extensions and len(changed_extensions) >= MANY_FILES_THRESHOLD:
+    recent_extensions = set()
+    if isinstance(changed_extensions, dict):
+        recent_extensions = {ext for ext, seen_at in changed_extensions.items()
+                             if current_time - float(seen_at) <= activity_window_seconds}
+    elif changed_extensions:
+        # Legacy callers provide an un-timestamped set; retain compatibility.
+        recent_extensions = set(changed_extensions)
+    renamed = sum(1 for s in recent_stats if s.extension_changed)
+    extension_count = max(renamed, len(recent_extensions))
+    if extension_count >= MANY_FILES_THRESHOLD:
         score += WEIGHT_EXTENSION_CHANGES
         reasons.append(
-            f"{len(changed_extensions)} distinct file extensions changed in this window "
+            f"{extension_count} file extension changes in this window "
             f"(threshold: {MANY_FILES_THRESHOLD})"
         )
 
@@ -144,6 +170,11 @@ def score_activity(
         score += WEIGHT_HONEYFILE_TOUCHED
         names = ", ".join(h.path.name for h in tampered)
         reasons.append(f"{len(tampered)} honeyfile(s) modified or deleted: {names}")
+
+    high_entropy = any("high entropy" in reason for reason in reasons)
+    if len(tampered) >= CONFIRMED_HONEYFILES and high_entropy and score < CONFIRMED_ATTACK_SCORE:
+        score = CONFIRMED_ATTACK_SCORE
+        reasons.append(f"{len(tampered)} decoys changed and content looks encrypted -- treated as an attack")
 
     score = min(score, 100)
     return RiskAssessment(score=score, level=_risk_level_for_score(score), reasons=reasons)

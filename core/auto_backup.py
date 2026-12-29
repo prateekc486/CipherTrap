@@ -21,7 +21,8 @@ from datetime import datetime, timedelta
 from dataclasses import dataclass
 import logging
 
-from core.snapshot import create_snapshot, list_snapshots, SnapshotManifest
+from core.snapshot import create_snapshot, SnapshotManifest
+from core.retention import hold_if_attacked, prune
 from core.config import BACKUP_INTERVAL_SECONDS, MAX_SNAPSHOTS
 from core.honeyfiles import HONEYFILE_NAMES
 
@@ -87,6 +88,7 @@ class SnapshotScheduler:
         Returns the snapshot manifest if created, None otherwise.
         """
         try:
+            hold_if_attacked(self.source_folder, self.vault_folder)
             snapshot = create_snapshot(
                 source_folder=self.source_folder,
                 vault_folder=self.vault_folder,
@@ -109,22 +111,10 @@ class SnapshotScheduler:
             return None
     
     def _cleanup_old_snapshots(self) -> None:
-        """Remove old snapshots to stay within max_snapshots limit."""
-        snapshots = list_snapshots(self.vault_folder)
-        
-        if len(snapshots) > self.schedule.max_snapshots:
-            # Remove oldest snapshots (list is sorted newest first)
-            to_remove = snapshots[self.schedule.max_snapshots:]
-            
-            for snap_id in to_remove:
-                try:
-                    snap_dir = self.vault_folder / snap_id
-                    import shutil
-                    shutil.rmtree(snap_dir)
-                    self.logger.info(f"Cleaned up old snapshot: {snap_id}")
-                except Exception as e:
-                    self.logger.error(f"Failed to cleanup {snap_id}: {e}")
-    
+        """Tiered cleanup; skipped while an attack hold is active."""
+        for snap_id in prune(self.vault_folder, self.schedule.max_snapshots):
+            self.logger.info(f"Cleaned up old snapshot: {snap_id}")
+
     def get_status(self) -> dict:
         """Get current scheduler status."""
         return {
@@ -135,7 +125,7 @@ class SnapshotScheduler:
         }
 
 
-# Default schedule, set with CIPHERTRAP_BACKUP_INTERVAL (seconds, default 600)
+# Default schedule, set with CIPHERTRAP_BACKUP_INTERVAL (seconds, default 300)
 DEFAULT_BACKUP = BackupSchedule(interval_seconds=BACKUP_INTERVAL_SECONDS)
 
 

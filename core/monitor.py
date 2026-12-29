@@ -21,6 +21,7 @@ import logging
 import queue
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Literal
@@ -34,6 +35,8 @@ from watchdog.events import (
 from watchdog.observers import Observer
 
 logger = logging.getLogger(__name__)
+
+NEW_FILE_SECONDS = 5  # writes this soon after creation are part of creating it
 
 EventType = Literal["created", "modified", "deleted", "moved"]
 EventCallback = Callable[["FileEvent"], None]
@@ -74,6 +77,13 @@ class RawEventStats:
     suppressed_count: int = 0     # events that were debounced (not delivered)
     first_seen: float = field(default_factory=time.time)
     last_seen: float = field(default_factory=time.time)
+
+    recent: deque = field(default_factory=deque)  # event times in the window
+    first_event: str = ""         # first event type seen in the window
+    changed: bool = False         # existing content was modified, moved or deleted
+    deleted: bool = False
+    is_directory: bool = False    # directories are never scored
+    extension_changed: bool = False  # renamed to a different extension
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -203,6 +213,17 @@ class FolderMonitor:
         with self._lock:
             return list(self._raw_stats.values())
 
+    def prune(self, window_seconds: float) -> None:
+        """Drop events older than the window, so counts cover a rolling period."""
+        cutoff = time.time() - window_seconds
+        with self._lock:
+            for key, stats in list(self._raw_stats.items()):
+                while stats.recent and stats.recent[0] < cutoff:
+                    stats.recent.popleft()
+                stats.event_count = len(stats.recent)
+                if not stats.recent:
+                    del self._raw_stats[key]
+
     def reset_raw_stats(self) -> None:
         """Clear raw stats (e.g. after the risk engine has scored a window)."""
         with self._lock:
@@ -241,8 +262,28 @@ class FolderMonitor:
             if stats is None:
                 stats = RawEventStats(path=normalized_path)
                 self._raw_stats[key] = stats
-            stats.event_count += 1
+            stats.is_directory = stats.is_directory or is_directory
             stats.last_seen = time.time()
+            stats.recent.append(stats.last_seen)
+            stats.event_count = len(stats.recent)
+            stats.first_event = stats.first_event or event_type
+            stats.deleted = event_type == "deleted"
+
+            def is_new(item: RawEventStats) -> bool:
+                return item.first_event == "created" and stats.last_seen - item.first_seen <= NEW_FILE_SECONDS
+
+            if event_type == "moved" and normalized_source_path is not None:
+                old = self._raw_stats.pop(str(normalized_source_path), None)
+                # A new temp file renamed into place (normal editor save) is not a change.
+                if old is None or not is_new(old):
+                    stats.changed = True
+                    stats.first_event = "moved"
+                    if normalized_source_path.suffix != normalized_path.suffix:
+                        stats.extension_changed = True
+                else:
+                    stats.first_event, stats.first_seen = "created", old.first_seen
+            elif event_type != "created" and not is_new(stats):
+                stats.changed = True
 
         if self.raw_stats_callback is not None:
             try:

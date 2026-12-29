@@ -16,8 +16,10 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 VAULT_DIR = Path(os.environ.get("CIPHERTRAP_VAULT_DIR", PROJECT_ROOT / "vault"))
+# Optional second copy on a removable drive or mounted network/offline disk.
+EXTERNAL_VAULT_DIR = Path(os.environ["CIPHERTRAP_EXTERNAL_VAULT_DIR"]).expanduser() if os.environ.get("CIPHERTRAP_EXTERNAL_VAULT_DIR") else None
 LOG_DIR = Path(os.environ.get("CIPHERTRAP_LOG_DIR", PROJECT_ROOT / "logs"))
-BACKUP_INTERVAL_SECONDS = int(os.environ.get("CIPHERTRAP_BACKUP_INTERVAL", "600"))
+BACKUP_INTERVAL_SECONDS = int(os.environ.get("CIPHERTRAP_BACKUP_INTERVAL", "300"))
 MAX_SNAPSHOTS = int(os.environ.get("CIPHERTRAP_MAX_SNAPSHOTS", "10"))
 
 PASSWORD_ENV_VAR = "CIPHERTRAP_VAULT_PASSWORD"

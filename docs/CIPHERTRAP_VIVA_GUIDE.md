@@ -400,7 +400,7 @@ If judges ask about improvements:
 
 ---
 
-*Made by Prateek C and Suresh S*
+*Made by Prateek C*
 *CipherTrap - Ransomware Protection Done Right*
 
 

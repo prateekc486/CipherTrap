@@ -3,3 +3,4 @@ cryptography>=42.0.0
 argon2-cffi>=23.1.0
 flask>=3.0.0
 keyring>=25.0.0
+reportlab>=4.0.0

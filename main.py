@@ -40,13 +40,13 @@ def main() -> None:
     audit_log.append("monitoring_started", {"folder": str(folder), "honeyfile_count": len(honeyfiles)})
 
     directory_paths: set[Path] = set()
-    changed_extensions: set[str] = set()
+    changed_extensions: dict[str, float] = {}
 
     def on_event(event):
         if event.is_directory:
             directory_paths.add(event.path)
         elif event.path.suffix:
-            changed_extensions.add(event.path.suffix)
+            changed_extensions[event.path.suffix] = event.timestamp
 
     monitor = FolderMonitor(folder, callback=on_event, debounce_seconds=0.25)
     monitor.start()
@@ -55,11 +55,12 @@ def main() -> None:
     try:
         while True:
             time.sleep(args.interval)
+            monitor.prune(60)
             raw_stats = filter_file_only_stats(monitor.all_raw_stats(), directory_paths)
 
             # Sample a few recently-touched files to estimate entropy
             samples = []
-            for stat in sorted(raw_stats, key=lambda s: s.last_seen, reverse=True)[:5]:
+            for stat in sorted(raw_stats, key=lambda s: s.last_seen, reverse=True)[:20]:
                 try:
                     if stat.path.exists() and stat.path.is_file():
                         samples.append(stat.path.read_bytes()[:4096])
@@ -79,6 +80,7 @@ def main() -> None:
                     print(f"    - {reason}")
                 audit_log.append("risk_assessment", assessment.as_dict())
 
+            changed_extensions = {ext: ts for ext, ts in changed_extensions.items() if time.time() - ts <= 60}
             if assessment.score >= 60:
                 print("    !!! HIGH RISK - consider restoring from last clean snapshot !!!")
 

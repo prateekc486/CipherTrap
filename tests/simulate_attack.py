@@ -20,7 +20,14 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.backends import default_backend
 
 DEMO_MARKER = ".ciphertrap_demo"
-HONEYFILE_NAMES = ["passwords_backup.txt", "financial_records_2024.xlsx"]
+HONEYFILE_NAMES = [
+    "passwords_backup.txt",
+    "financial_records_2024.xlsx",
+    "id_documents_scan.pdf",
+    "company_confidential.docx",
+    "database_credentials.txt",
+]
+SETTLE_SECONDS = 6  # so the files count as existing documents, not new ones
 
 
 def encrypt_file(file_path: Path, key: bytes) -> None:
@@ -45,7 +52,7 @@ def create_victim_files(folder: Path, count: int = 15) -> list[Path]:
     files = []
     for i in range(count):
         path = folder / f"document_{i}.txt"
-        path.write_text(f"Important document #{i}\nThis is critical business data.\n" * 3)
+        path.write_text(f"Important document #{i}\nThis is critical business data.\n" * 80)
         files.append(path)
     return files
 
@@ -63,7 +70,7 @@ def main() -> None:
 
     victims = create_victim_files(folder)
     print(f"[SETUP] Created {len(victims)} files in {folder}")
-    time.sleep(1)
+    time.sleep(SETTLE_SECONDS)
 
     # Phase 1: a small legitimate edit (low risk)
     victims[0].write_text(victims[0].read_text() + "\nSmall update.\n")
@@ -79,14 +86,15 @@ def main() -> None:
 
     # Phase 3: mass encryption of victim files
     encrypted = 0
-    for path in victims[:10]:
+    for path in victims:
         encrypt_file(path, key)
+        path.replace(path.with_name(path.name + ".locked"))
         encrypted += 1
         time.sleep(0.1)
     print(f"[ATTACK] {encrypted} files encrypted with AES-256-GCM")
 
     # Show what an attacker leaves behind
-    for path in victims[:2]:
+    for path in (p.with_name(p.name + ".locked") for p in victims[:2]):
         print(f"  {path.name}: {path.read_bytes()[:20].hex()}...")
 
     print("[COMPLETE] Run recovery_my_files.py with a snapshot ID to restore.")
